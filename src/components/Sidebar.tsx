@@ -17,6 +17,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { createPlaylist } from "@/lib/library";
+import { useSync } from "@/lib/sync-client";
 import { pluralize } from "@/lib/format";
 import { useOnline, usePlaylistsWithStats } from "@/hooks/library";
 import { usePlayer } from "@/store/player";
@@ -75,6 +76,7 @@ export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const online = useOnline();
+  const syncing = useSync((s) => s.status === "syncing");
   return (
     <aside className="hidden w-[280px] shrink-0 flex-col gap-2 md:flex lg:w-[320px]">
       <nav className="rounded-lg bg-surface px-3 py-4">
@@ -121,7 +123,9 @@ export function Sidebar() {
         </div>
         <div className="flex items-center justify-between border-t border-white/5 px-5 py-3 text-xs text-muted">
           {online ? (
-            <span className="flex items-center gap-2"><span className="size-2 rounded-full bg-accent" /> Online</span>
+            <span className="flex items-center gap-2">
+              <span className={`size-2 rounded-full bg-accent ${syncing ? "animate-pulse" : ""}`} /> {syncing ? "Syncing…" : "Online"}
+            </span>
           ) : (
             <span className="flex items-center gap-2 text-amber-300"><WifiOff size={14} /> Offline — playing local files</span>
           )}

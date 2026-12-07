@@ -22,6 +22,10 @@ export class LibraryDB extends Dexie {
   playlistSongs!: EntityTable<PlaylistSong, "id">;
   favorites!: EntityTable<Favorite, "songId">;
   history!: EntityTable<HistoryEntry, "id">;
+  /** Deletions to propagate to other devices: `song:<id>`, `playlist:<id>`, `fav:<songId>`. */
+  tombstones!: EntityTable<{ key: string; deletedAt: number }, "key">;
+  /** Small key/value store for sync bookkeeping (see sync-client.ts). */
+  meta!: EntityTable<{ key: string; value: unknown }, "key">;
 
   constructor() {
     super("personal-music-library");
@@ -33,6 +37,11 @@ export class LibraryDB extends Dexie {
       playlistSongs: "id, playlistId, songId, [playlistId+position]",
       favorites: "songId, likedAt",
       history: "++id, songId, playedAt",
+    });
+    // v2: cross-device sync bookkeeping.
+    this.version(2).stores({
+      tombstones: "key",
+      meta: "key",
     });
   }
 }

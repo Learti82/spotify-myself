@@ -121,8 +121,9 @@ export async function deleteSong(id: string): Promise<void> {
   const song = await db.songs.get(id);
   await db.transaction(
     "rw",
-    [db.songs, db.audioFiles, db.playlistSongs, db.favorites, db.history],
+    [db.songs, db.audioFiles, db.playlistSongs, db.favorites, db.history, db.tombstones],
     async () => {
+      await db.tombstones.put({ key: `song:${id}`, deletedAt: Date.now() });
       await db.songs.delete(id);
       await db.audioFiles.delete(id);
       await db.playlistSongs.where("songId").equals(id).delete();
@@ -166,7 +167,10 @@ export function hasRemoteOriginal(song: Song): boolean {
 export async function toggleFavorite(songId: string): Promise<boolean> {
   const existing = await db.favorites.get(songId);
   if (existing) {
-    await db.favorites.delete(songId);
+    await db.transaction("rw", db.favorites, db.tombstones, async () => {
+      await db.favorites.delete(songId);
+      await db.tombstones.put({ key: `fav:${songId}`, deletedAt: Date.now() });
+    });
     return false;
   }
   await db.favorites.put({ songId, likedAt: Date.now() });
@@ -218,7 +222,8 @@ export async function removePlaylistCover(id: string): Promise<void> {
 
 export async function deletePlaylist(id: string): Promise<void> {
   const playlist = await db.playlists.get(id);
-  await db.transaction("rw", db.playlists, db.playlistSongs, async () => {
+  await db.transaction("rw", db.playlists, db.playlistSongs, db.tombstones, async () => {
+    await db.tombstones.put({ key: `playlist:${id}`, deletedAt: Date.now() });
     await db.playlists.delete(id);
     await db.playlistSongs.where("playlistId").equals(id).delete();
   });

@@ -18,7 +18,8 @@ no sharing, no public profiles and no payments.
 | **Player** | Play/pause, previous/next, seek, volume/mute, shuffle, repeat all / repeat one, editable queue, autoplay next, remembers queue + position across reloads, lock-screen / media-key controls (Media Session), keeps playing while you navigate. |
 | **Search** | Instant search across songs, artists, albums, playlists and YouTube items; filters, an offline-only toggle, and sorting. |
 | **Home** | Recently played, your playlists, favorites, recently imported, your artists, and categories generated from your library (genres, decades, On Repeat, Fresh Finds, Offline Mix, YouTube Collection). |
-| **Privacy** | A passcode gate (HMAC-signed httpOnly cookie) covers every page and API route, with login rate-limiting, `noindex` headers and robots.txt. Optional cloud backup is server-side only. |
+| **Sync across devices** | Import on your laptop and it appears on your phone. Songs, artwork, playlists, likes, edits and deletions sync through **private Vercel Blob file storage** (no database). Each device downloads the music for offline listening (can be turned off per device). |
+| **Privacy** | A passcode gate (HMAC-signed httpOnly cookie) covers every page and API route, with login rate-limiting, `noindex` headers and robots.txt. Synced files are private and only reachable through the authenticated app. |
 
 ### Keyboard shortcuts
 
@@ -28,27 +29,39 @@ no sharing, no public profiles and no payments.
 ## Architecture
 
 ```
-Browser (PWA)                                       Server (Next.js, single user)
+Browser (PWA), one per device                       Server (Next.js, single user)
 ┌─────────────────────────────────────────┐        ┌─────────────────────────────────────┐
 │ React UI (App Router, client components)│        │ proxy.ts  → passcode session gate   │
 │   AppShell (persistent layout)          │        │ /api/auth/*      login / logout      │
 │     PlaybackEngine  <audio> + YT IFrame │  HTTPS │ /api/youtube     oEmbed metadata     │
 │     zustand player store (persisted)    │◄──────►│ /api/fetch-audio authorized download │
-│ Dexie / IndexedDB  ◄─ source of truth   │        │ /api/cloud/*     optional Supabase   │
+│ Dexie / IndexedDB  ◄─ works offline     │        │ /api/sync/*      library + files     │
 │   songs, audioFiles (blobs), artworks,  │        └──────────────┬──────────────────────┘
-│   playlists, playlistSongs, favorites,  │                       │ service-role key (server only)
-│   history                               │                       ▼
-│ Service worker: app-shell cache         │        Supabase (optional): Postgres + PRIVATE bucket
-└─────────────────────────────────────────┘        accessed only via short-lived signed URLs
+│   playlists, playlistSongs, favorites,  │                       │ BLOB_READ_WRITE_TOKEN (server only)
+│   history, tombstones                   │                       ▼
+│ Sync engine (lib/sync-client.ts)        │        Vercel Blob (PRIVATE): library/manifest.json,
+│ Service worker: app-shell cache         │        audio/<song>.<ext>, art/<artwork>.jpg
+└─────────────────────────────────────────┘
 ```
 
-**Why local-first?** Offline playback is the priority, so the device's IndexedDB is
-the source of truth and every feature works with no network. Supabase is an optional
-backup and sync target, not a dependency. Large audio files are never stored in Postgres.
+**Why local-first?** Offline playback is the priority, so each device keeps its full
+library in IndexedDB and every feature works with no network.
 
-**How a song is resolved for playback:** the offline blob in IndexedDB, then (online)
-a short-lived signed URL for the private cloud original, then the original authorized
-download URL. YouTube items always go to the official embedded player.
+**How sync works (no database).** The shared library is one private JSON file
+(`library/manifest.json`) in Vercel Blob; audio and artwork are private files next to it.
+Each device: uploads files only it has (straight from the browser to Blob with a short-lived
+token), sends its library to `/api/sync/library`, which merges it into the shared copy
+(last edit wins per song/playlist; deletions are recorded as tombstones so they propagate;
+an ETag guard prevents two devices overwriting each other), then applies the merged result
+locally and downloads missing songs for offline use. Sync runs on launch, when you come back
+online or reopen the app, every minute, and shortly after any change. Files are streamed to
+the browser through the authenticated `/api/sync/file` route; they are never public.
+
+Device-specific state is not synced: which songs are downloaded, play counts and history.
+
+**How a song is resolved for playback:** the offline copy on this device, then (online)
+your private synced copy, then the original authorized download URL. YouTube items always
+go to the official embedded player.
 
 ### Project structure
 
@@ -66,27 +79,23 @@ src/
                        SongList, SongMenu, Dialogs, Artwork, Popover, ui primitives
   hooks/               live IndexedDB queries (dexie-react-hooks), keyboard shortcuts
   lib/                 db (Dexie schema), library (CRUD), metadata (tag parsing),
-                       audio-source, cloud-client, youtube, derive (albums/artists/search),
-                       auth (HMAC sessions), supabase-server
+                       audio-source, sync-model + sync-client (device sync), storage
+                       (private Blob / local folder), youtube, derive, auth (HMAC sessions)
   store/               zustand: player, ui (toasts/dialogs), downloads (progress)
   proxy.ts             auth gate (Next.js 16 "proxy", formerly middleware)
 public/sw.js           service worker
-supabase/migrations/   SQL schema (RLS on, no public policies, private bucket)
 tests/                 end-to-end test + fixture generator
 ```
 
 Playlist, album and artist pages use query strings (`/playlist?id=…`) rather than
 dynamic segments, so one cached page per section serves every item offline.
 
-### Database schema
+### Data model
 
-The local IndexedDB schema is in `src/lib/db.ts`. The optional Postgres schema is in
-`supabase/migrations/0001_init.sql`, with these tables: `songs`, `artists`, `albums`,
-`playlists`, `playlist_songs`, `favorites`, `listening_history` and `offline_downloads`.
-A song has an id, title, artist, album, duration, artwork URL, audio source
-(`local`/`url`/`youtube`), source URL, private storage path, local file reference,
-offline availability, rights basis/note and import date. A check constraint
-prevents a YouTube item from ever being marked offline.
+The on-device schema is in `src/lib/db.ts`; the synced library format and merge rules
+are in `src/lib/sync-model.ts`. A song has an id, title, artist, album, duration, artwork,
+audio source (`local`/`url`/`youtube`), source URL, private storage path, offline
+availability (per device), rights basis/note and import date.
 
 ## Getting started
 
@@ -103,15 +112,15 @@ until `APP_PASSCODE` is set. The service worker registers in production builds
 Install it as an app from the browser menu ("Install app" / "Add to Home Screen").
 Open it once while online so the shell is cached; after that it works offline.
 
-### Optional: private cloud backup (Supabase)
+### Sync between your devices (Vercel Blob)
 
-1. Create a Supabase project and run `supabase/migrations/0001_init.sql`. This creates
-   the tables with RLS enabled and **no** public policies, plus a private `music` bucket.
-2. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the server environment
-   (never in a `NEXT_PUBLIC_` variable).
-3. In **Settings** you can then upload originals, back up your library, and restore
-   it on another device. Once a file is backed up you can remove its offline copy and
-   download it again later.
+1. In Vercel, open the project → **Storage** → create a **Blob** store with **Private**
+   access and connect it to the project. This adds `BLOB_READ_WRITE_TOKEN` automatically.
+2. Redeploy. Settings → **Sync across your devices** shows the status.
+
+Without a Blob store, production keeps a separate library per device. In development
+(`npm run dev`) sync uses a local folder (`.data/storage`), so you can try it with two
+browsers.
 
 ### Environment variables
 
@@ -120,13 +129,14 @@ Open it once while online so the shell is cached; after that it works offline.
 | `APP_PASSCODE` | production | Passcode that unlocks the app |
 | `AUTH_SECRET` | recommended | Secret for signing the session cookie |
 | `YOUTUBE_API_KEY` | no | Shows durations when adding YouTube links |
-| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_BUCKET` | no | Private cloud backup |
+| `BLOB_READ_WRITE_TOKEN` | for sync | Set automatically when you connect a private Blob store |
+| `LOCAL_STORAGE_DIR` | no | Use a local folder for sync storage (development/tests) |
 
 ## Testing
 
 ```bash
 npm run lint && npx tsc --noEmit
-npm run build && APP_PASSCODE=test-passcode PORT=3100 npm start &
+npm run build && LOCAL_STORAGE_DIR=/tmp/sync APP_PASSCODE=test-passcode PORT=3100 npm start &
 tests/fixtures.sh /tmp/fixtures            # needs ffmpeg
 BASE_URL=http://localhost:3100 PASSCODE=test-passcode FIXTURES=/tmp/fixtures node tests/e2e.cjs
 ```
@@ -135,7 +145,9 @@ The end-to-end test (Playwright) covers login, importing tagged files, playback
 controls, navigation without interruption, repeat/shuffle/auto-next, likes, playlist
 CRUD with drag-and-drop, search, metadata editing, source restrictions, **offline
 playback with the network disabled**, offline-copy removal and re-attach, position
-restore and responsive layouts.
+restore, responsive layouts, and **syncing between two separate browsers** (a laptop
+and a phone): songs, playlists and edits arrive, files download for offline playback,
+and a delete on one device removes the song on the other.
 
 ## Legal use
 

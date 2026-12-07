@@ -1,11 +1,10 @@
 "use client";
 
 import { canDownload, downloadForOffline } from "./audio-source";
-import { cloudEnabled, deleteCloudOriginal, uploadOriginal } from "./cloud-client";
 import { db } from "./db";
 import { deleteSong, hasRemoteOriginal, removeOfflineCopy, toggleFavorite } from "./library";
+import { setKeepOffline } from "./sync-client";
 import type { Song } from "./types";
-import { useDownloads } from "@/store/downloads";
 import { usePlayer } from "@/store/player";
 import { toast, useUI } from "@/store/ui";
 
@@ -51,43 +50,23 @@ export async function removeOffline(song: Song) {
     if (!ok) return;
   }
   await removeOfflineCopy(song.id);
-  toast("Removed offline copy. The song stays in your library.");
+  await setKeepOffline(song.id, false); // don't let sync download it again
+  toast("Removed offline copy from this device. The song stays in your library.");
 }
 
 export async function deleteSongWithConfirm(song: Song) {
   const ok = await useUI.getState().askConfirm({
     title: "Delete from library?",
-    message: `"${song.title}" will be removed from your library, playlists and this device.${
-      song.cloudPath ? " Its private cloud copy will be deleted too." : ""
-    }`,
+    message: `"${song.title}" will be removed from your library and playlists${
+      song.cloudPath ? " on all your devices, and its synced file will be deleted" : ""
+    }.`,
     confirmLabel: "Delete",
     danger: true,
   });
   if (!ok) return;
-  if (song.cloudPath) {
-    try {
-      await deleteCloudOriginal(song);
-    } catch (err) {
-      toast(`Cloud copy not deleted: ${(err as Error).message}`, "error");
-    }
-  }
   usePlayer.getState().removeSongEverywhere(song.id);
-  await deleteSong(song.id);
+  await deleteSong(song.id); // records a deletion that sync passes on to your other devices
   toast("Deleted from your library");
-}
-
-export async function backupSongToCloud(song: Song) {
-  if (!(await cloudEnabled())) return toast("Private cloud storage isn't configured.", "error");
-  const dl = useDownloads.getState();
-  try {
-    dl.set(song.id, { loaded: 0, total: song.size ?? 0, label: `Uploading ${song.title}` });
-    await uploadOriginal(song, (loaded, total) => dl.set(song.id, { loaded, total, label: `Uploading ${song.title}` }));
-    toast(`"${song.title}" backed up to your private cloud`, "success");
-  } catch (err) {
-    toast((err as Error).message, "error");
-  } finally {
-    dl.done(song.id);
-  }
 }
 
 export async function songsByIds(ids: string[]): Promise<Song[]> {

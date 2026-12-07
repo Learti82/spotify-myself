@@ -1,7 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { Suspense, useCallback, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, type ReactNode } from "react";
+import { startSync } from "@/lib/sync-client";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { GlobalDialogs } from "./Dialogs";
 import { PlaybackEngine } from "./PlaybackEngine";
@@ -25,6 +26,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     }, 80);
   }, [router]);
   useKeyboardShortcuts(focusSearch);
+  // Keep this device's library in sync with your other devices.
+  useEffect(() => startSync(), []);
 
   return (
     <div className="flex h-dvh flex-col bg-black">

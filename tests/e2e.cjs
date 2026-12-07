@@ -419,20 +419,20 @@ async function waitForAsync(pg, fn, arg, { timeout = 20000, message = "condition
     const a = await audio();
     assert(!a.paused && a.src === src, "audio stopped during offline navigation (page reloaded)");
   });
-  await step("remove offline copy keeps the library entry; re-attach restores it", async () => {
+  await step("remove offline copy keeps the library entry; download restores it", async () => {
     await page.goto(`${BASE}/library`);
     await openRowMenu("Night Drive");
     await page.getByRole("menuitem", { name: "Remove offline copy" }).click();
-    await page.getByRole("button", { name: "Remove file" }).click();
+    // The song is backed up in sync storage, so no "only on this device" warning.
     await toast("Removed offline copy").waitFor();
-    assert((await page.locator('[data-testid="song-row"]').count()) === 5, "entry was deleted");
-    assert((await page.locator('[data-testid="song-row"] [data-testid="offline-icon"]').count()) === 4, "offline icon still shown");
+    assert((await page.locator('[data-testid="song-row"]:visible').count()) === 5, "entry was deleted");
+    assert((await page.locator('[data-testid="song-row"]:visible [data-testid="offline-icon"]').count()) === 4, "offline icon still shown");
+    await context.setOffline(false);
     await openRowMenu("Night Drive");
-    const chooser = page.waitForEvent("filechooser");
-    await page.getByRole("menuitem", { name: "Re-attach audio file" }).click();
-    await (await chooser).setFiles(path.join(FIX, "02 Night Drive.mp3"));
-    await toast("File re-attached").waitFor();
-    assert((await page.locator('[data-testid="song-row"] [data-testid="offline-icon"]').count()) === 5, "not offline again");
+    await page.getByRole("menuitem", { name: "Download for offline" }).click();
+    await toast("is available offline").waitFor();
+    assert((await page.locator('[data-testid="song-row"]:visible [data-testid="offline-icon"]').count()) === 5, "not offline again");
+    await context.setOffline(true);
   });
   await step("remembers queue and position after reload (offline)", async () => {
     await page.evaluate(() => {
@@ -483,15 +483,112 @@ async function waitForAsync(pg, fn, arg, { timeout = 20000, message = "condition
   }
   await page.setViewportSize({ width: 1440, height: 900 });
 
+  console.log("Sync between devices");
+  let phoneBrowser;
+  let phone;
+  let laptopSongCount = 0;
+  const rows = (pg) => pg.locator('[data-testid="song-row"]:visible');
+  const syncNowOn = async (pg) => {
+    await pg.goto(`${BASE}/settings`);
+    await pg.getByRole("button", { name: "Sync now" }).click();
+    await pg.getByTestId("sync-status").filter({ hasText: "Up to date" }).waitFor({ timeout: 30000 });
+  };
+  await step("laptop uploads its library to private sync storage", async () => {
+    await syncNowOn(page);
+    const status = await page.getByTestId("sync-status").innerText();
+    assert(!/waiting to upload/.test(status), `uploads still pending: ${status}`);
+  });
+  await step("phone (a separate browser) receives the laptop's songs and playlists", async () => {
+    phoneBrowser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
+    phone = await (await phoneBrowser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })).newPage();
+    phone.on("pageerror", (e) => pageErrors.push(`phone: ${e.message}`));
+    await phone.goto(`${BASE}/login`);
+    await phone.fill("#passcode", PASS);
+    await phone.click("button:has-text('Unlock')");
+    await phone.waitForURL(`${BASE}/`);
+    await phone.getByRole("status").filter({ hasText: "new songs from your other devices" }).first().waitFor({ timeout: 30000 });
+    await page.goto(`${BASE}/library`);
+    await rows(page).first().waitFor();
+    const laptopTitles = (await rows(page).locator(".truncate.text-\\[15px\\]").allInnerTexts()).sort();
+    laptopSongCount = laptopTitles.length;
+    await phone.goto(`${BASE}/library`);
+    await rows(phone).nth(laptopTitles.length - 1).waitFor();
+    const phoneTitles = (await rows(phone).locator(".truncate.text-\\[15px\\]").allInnerTexts()).sort();
+    assert(JSON.stringify(phoneTitles) === JSON.stringify(laptopTitles), `phone ${JSON.stringify(phoneTitles)} vs laptop ${JSON.stringify(laptopTitles)}`);
+    await phone.goto(`${BASE}/playlists`);
+    await phone.getByRole("main").getByText("Road Trip").first().waitFor();
+    await phone.goto(`${BASE}/library?tab=youtube`);
+    await rows(phone).filter({ hasText: "Big Buck Bunny" }).waitFor();
+  });
+  await step("phone downloads the songs for offline and plays them with no network", async () => {
+    await phone.goto(`${BASE}/library`);
+    const expected = laptopSongCount;
+    await phone.waitForFunction(
+      (n) => {
+        const visible = [...document.querySelectorAll('[data-testid="song-row"]')].filter((e) => e.checkVisibility());
+        return visible.length === n && visible.every((r) => r.querySelector('[data-testid="offline-icon"]'));
+      },
+      expected,
+      { timeout: 60000 },
+    );
+    // Same audio bytes as the laptop's file (byte length check on a synced song).
+    const sizes = await phone.evaluate(async () => {
+      const open = indexedDB.open("personal-music-library");
+      const dbh = await new Promise((r) => (open.onsuccess = () => r(open.result)));
+      const all = await new Promise((r) => {
+        const req = dbh.transaction("audioFiles").objectStore("audioFiles").getAll();
+        req.onsuccess = () => r(req.result);
+      });
+      return all.map((f) => f.blob.size);
+    });
+    assert(sizes.length === expected && sizes.every((n) => n > 1000), `offline files: ${JSON.stringify(sizes)}`);
+    await phone.context().setOffline(true);
+    await phone.reload();
+    await rows(phone).filter({ hasText: "Night Drive" }).click();
+    await phone.waitForFunction(() => {
+      const a = document.querySelector('[data-testid="audio-engine"]');
+      return a && !a.paused && a.currentTime > 0.3;
+    }, null, { timeout: 10000 });
+    await phone.context().setOffline(false);
+  });
+  await step("an edit on the laptop shows up on the phone", async () => {
+    await page.goto(`${BASE}/library`);
+    await openRowMenu("Night Drive");
+    const dlg = page.getByRole("dialog");
+    await page.getByRole("menuitem", { name: "Edit details" }).click();
+    await dlg.getByLabel("Title", { exact: true }).fill("Night Drive (Remastered)");
+    await dlg.getByRole("button", { name: "Save", exact: true }).click();
+    await toast("Details saved").waitFor();
+    await syncNowOn(page);
+    await syncNowOn(phone);
+    await phone.goto(`${BASE}/library`);
+    await rows(phone).filter({ hasText: "Night Drive (Remastered)" }).waitFor();
+  });
+  await step("a delete on the phone removes the song on the laptop too", async () => {
+    await phone.goto(`${BASE}/library`);
+    const row = rows(phone).filter({ hasText: "City Rain" });
+    await row.getByRole("button", { name: "More options for City Rain" }).click();
+    await phone.getByRole("menuitem", { name: "Delete from library" }).click();
+    await phone.getByRole("button", { name: "Delete", exact: true }).click();
+    await phone.getByRole("status").filter({ hasText: "Deleted from your library" }).waitFor();
+    await syncNowOn(phone);
+    await syncNowOn(page);
+    await page.goto(`${BASE}/library`);
+    await rows(page).first().waitFor();
+    assert((await rows(page).filter({ hasText: "City Rain" }).count()) === 0, "City Rain still on the laptop");
+    await phoneBrowser.close();
+  });
+
   console.log("Cleanup");
   await step("delete song from library", async () => {
     await page.goto(`${BASE}/library`);
-    await page.locator('[data-testid="song-row"]').nth(4).waitFor();
+    await page.locator('[data-testid="song-row"]:visible').first().waitFor();
+    const before = await page.locator('[data-testid="song-row"]:visible').count();
     await openRowMenu("Paper Boats");
     await page.getByRole("menuitem", { name: "Delete from library" }).click();
     await page.getByRole("button", { name: "Delete", exact: true }).click();
     await toast("Deleted from your library").waitFor();
-    assert((await page.locator('[data-testid="song-row"]').count()) === 4, "not deleted");
+    await page.waitForFunction((n) => [...document.querySelectorAll('[data-testid="song-row"]')].filter((e) => e.checkVisibility()).length === n, before - 1);
   });
   await step("lock app returns to login", async () => {
     await page.goto(`${BASE}/settings`);

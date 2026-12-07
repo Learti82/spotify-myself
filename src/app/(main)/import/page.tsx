@@ -369,7 +369,7 @@ function ImportView() {
     <PageContainer className="max-w-4xl">
       <h1 className="mb-1 text-3xl font-bold">Import Music</h1>
       <p className="mb-6 text-sm text-muted">
-        Everything is stored privately on this device. Files you import play without internet. <Link href="/settings" className="underline hover:text-white">Cloud backup</Link> is optional.
+        Files you import play without internet and <Link href="/settings" className="underline hover:text-white">sync privately</Link> to your other devices.
       </p>
       <div className="mb-6 flex gap-2 overflow-x-auto" role="tablist">
         <Chip active={tab === "files"} onClick={() => router.replace("/import?tab=files")}><span className="flex items-center gap-1.5"><FileAudio size={14} /> Your files</span></Chip>

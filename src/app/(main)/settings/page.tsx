@@ -1,13 +1,12 @@
 "use client";
 
-import { Cloud, CloudDownload, CloudUpload, HardDrive, Keyboard, Loader2, LogOut, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Cloud, CloudOff, HardDrive, Keyboard, Loader2, LogOut, RefreshCw, ShieldCheck } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/Modal";
 import { PageContainer, Section } from "@/components/ui";
-import { backupSongToCloud } from "@/lib/actions";
-import { backupMetadata, cloudEnabled, restoreMetadata } from "@/lib/cloud-client";
-import { formatBytes, pluralize } from "@/lib/format";
+import { formatBytes, formatRelativeDate, pluralize } from "@/lib/format";
 import { requestPersistentStorage } from "@/lib/library";
+import { setAutoDownload, syncNow, useSync } from "@/lib/sync-client";
 import { useOnline, useSongs, useStorageEstimate } from "@/hooks/library";
 import { SHORTCUTS } from "@/hooks/useKeyboardShortcuts";
 import { toast } from "@/store/ui";
@@ -15,28 +14,13 @@ import { toast } from "@/store/ui";
 export default function SettingsPage() {
   const songs = useSongs();
   const online = useOnline();
-  const [cloud, setCloud] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
   const [persistTick, setPersistTick] = useState(0);
   const storage = useStorageEstimate([songs?.length, persistTick]);
+  const sync = useSync();
 
-  useEffect(() => {
-    if (online) cloudEnabled().then(setCloud);
-  }, [online]);
-
-  const notUploaded = (songs ?? []).filter((s) => s.offline && !s.cloudPath && s.source !== "youtube");
+  const notUploaded = (songs ?? []).filter((s) => s.offline && !s.cloudPath && s.source !== "youtube").length;
+  const notHere = (songs ?? []).filter((s) => !s.offline && s.cloudPath).length;
   const offlineBytes = (songs ?? []).filter((s) => s.offline).reduce((t, s) => t + (s.size ?? 0), 0);
-
-  const task = (name: string, fn: () => Promise<void>) => async () => {
-    setBusy(name);
-    try {
-      await fn();
-    } catch (err) {
-      toast((err as Error).message, "error");
-    } finally {
-      setBusy(null);
-    }
-  };
 
   return (
     <PageContainer className="max-w-3xl">
@@ -72,54 +56,51 @@ export default function SettingsPage() {
         </div>
       </Section>
 
-      <Section title="Private cloud backup (optional)">
-        <div className="space-y-4 rounded-lg bg-surface p-5 text-sm">
-          {cloud === null && <p className="text-muted">{online ? "Checking…" : "Connect to the internet to use cloud backup."}</p>}
-          {cloud === false && (
-            <p className="text-muted">
-              Not configured. Set <code className="text-white">SUPABASE_URL</code> and <code className="text-white">SUPABASE_SERVICE_ROLE_KEY</code> on the server
-              and run the SQL in <code className="text-white">supabase/migrations</code> to back up your library privately and restore it on other devices.
-              The app works fully without it.
+      <Section title="Sync across your devices">
+        <div className="space-y-4 rounded-lg bg-surface p-5 text-sm" data-testid="sync-settings">
+          {sync.mode === "off" ? (
+            <p className="flex items-start gap-2 text-muted">
+              <CloudOff size={16} className="mt-0.5 shrink-0" />
+              Sync isn&apos;t set up on the server yet, so each device keeps its own library. Connect a private Vercel Blob store to the
+              project to sync music between your laptop and phone.
             </p>
-          )}
-          {cloud && (
+          ) : (
             <>
-              <p className="flex items-center gap-2 text-accent"><Cloud size={16} /> Connected to your private Supabase project.</p>
-              <p className="text-muted">
-                Audio files go to a private bucket and are only ever served through short-lived signed links. Once a file is backed up, you can
-                remove its offline copy and download it again later.
+              <p className="flex items-start gap-2">
+                <Cloud size={16} className="mt-0.5 shrink-0 text-accent" />
+                <span>
+                  Music you import on any device appears on all of them. Files are stored privately in your own cloud storage and can only be
+                  reached after unlocking Cadence.
+                </span>
               </p>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  disabled={!!busy || notUploaded.length === 0}
-                  onClick={task("files", async () => {
-                    for (const s of notUploaded) await backupSongToCloud(s);
-                  })}
-                >
-                  {busy === "files" ? <Loader2 size={16} className="animate-spin" /> : <CloudUpload size={16} />}
-                  Upload {pluralize(notUploaded.length, "file")}
-                </Button>
-                <Button
-                  variant="secondary"
-                  disabled={!!busy}
-                  onClick={task("backup", async () => {
-                    const r = await backupMetadata();
-                    toast(`Backed up ${pluralize(r.songs, "song")} and ${pluralize(r.playlists, "playlist")}`, "success");
-                  })}
-                >
-                  {busy === "backup" ? <Loader2 size={16} className="animate-spin" /> : <CloudUpload size={16} />} Back up library
-                </Button>
-                <Button
-                  variant="secondary"
-                  disabled={!!busy}
-                  onClick={task("restore", async () => {
-                    const r = await restoreMetadata();
-                    toast(`Restored ${pluralize(r.songs, "song")} and ${pluralize(r.playlists, "playlist")}`, "success");
-                  })}
-                >
-                  {busy === "restore" ? <Loader2 size={16} className="animate-spin" /> : <CloudDownload size={16} />} Restore from cloud
-                </Button>
-              </div>
+              <p className="text-muted" data-testid="sync-status">
+                {!online
+                  ? "Offline. Changes will sync when you're back online."
+                  : sync.status === "syncing"
+                    ? "Syncing…"
+                    : sync.status === "error"
+                      ? `Last sync failed: ${sync.error}`
+                      : sync.lastSyncAt
+                        ? `Up to date · last synced ${formatRelativeDate(sync.lastSyncAt).toLowerCase()}`
+                        : "Not synced yet."}
+                {notUploaded > 0 && ` · ${pluralize(notUploaded, "song")} waiting to upload`}
+                {notHere > 0 && ` · ${pluralize(notHere, "song")} not downloaded on this device`}
+              </p>
+              <label className="flex cursor-pointer items-start gap-3">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 size-4 accent-[var(--color-accent)]"
+                  checked={sync.autoDownload}
+                  onChange={(e) => void setAutoDownload(e.target.checked)}
+                />
+                <span>
+                  Download all my music to this device for offline listening
+                  <span className="block text-muted">Turn off on devices with little storage; songs then stream when online.</span>
+                </span>
+              </label>
+              <Button variant="secondary" disabled={!online || sync.status === "syncing"} onClick={() => void syncNow()}>
+                {sync.status === "syncing" ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />} Sync now
+              </Button>
             </>
           )}
         </div>

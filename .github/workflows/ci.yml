@@ -54,7 +54,7 @@ jobs:
 
       - name: Start production server
         run: |
-          PORT=3100 npm start > "$RUNNER_TEMP/server.log" 2>&1 &
+          LOCAL_STORAGE_DIR="$RUNNER_TEMP/sync-storage" PORT=3100 npm start > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 1 60); do
             curl -sf -o /dev/null http://localhost:3100/login && exit 0
             sleep 1

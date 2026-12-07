@@ -39,7 +39,7 @@ export interface Song {
   size?: number;
   /** 1 when the audio blob is stored in IndexedDB (indexable boolean). */
   offline: 0 | 1;
-  /** Path of the original in the private Supabase bucket, if backed up. */
+  /** Path of the original in private sync storage, once uploaded. */
   cloudPath?: string;
   rightsBasis?: RightsBasis;
   rightsNote?: string;

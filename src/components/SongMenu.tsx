@@ -3,7 +3,6 @@
 import {
   CircleArrowDown,
   CircleMinus,
-  CloudUpload,
   Disc3,
   ExternalLink,
   FilePlus2,
@@ -17,10 +16,9 @@ import {
   User,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import { backupSongToCloud, deleteSongWithConfirm, downloadSong, likeSong, removeOffline } from "@/lib/actions";
+import { useRef, useState } from "react";
+import { deleteSongWithConfirm, downloadSong, likeSong, removeOffline } from "@/lib/actions";
 import { canDownload } from "@/lib/audio-source";
-import { cloudEnabled } from "@/lib/cloud-client";
 import { reattachFile } from "@/lib/library";
 import { AUDIO_ACCEPT } from "@/lib/metadata";
 import type { Song } from "@/lib/types";
@@ -40,7 +38,6 @@ export function SongMenu({
   className?: string;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const [cloud, setCloud] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const router = useRouter();
   const open = anchor !== null;
@@ -49,10 +46,6 @@ export function SongMenu({
     close();
     fn();
   };
-
-  useEffect(() => {
-    if (open) cloudEnabled().then(setCloud);
-  }, [open]);
 
   return (
     <>
@@ -115,11 +108,6 @@ export function SongMenu({
                 fileInput.current?.click();
               }}>
               Re-attach audio file
-            </MenuItem>
-          )}
-          {cloud && song.offline === 1 && !song.cloudPath && song.source !== "youtube" && (
-            <MenuItem icon={CloudUpload} onClick={run(() => backupSongToCloud(song))}>
-              Back up file to private cloud
             </MenuItem>
           )}
           {song.source === "youtube" && song.sourceUrl && (
